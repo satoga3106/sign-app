@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>手書きサイン</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js">
+async function sendPDF() {
+  if (!hasMark) { showStatus('先に署名してください', 'err'); return; }
+  const btn = document.getElementById('sendBtn');
+  btn.disabled = true; btn.textContent = '⏳ 送信中...';
+  showStatus('送信しています...');
+  try {
+    const pdf = buildPDF();
+    const pdfBase64 = pdf.output('datauristring').split(',')[1];
+    const res = await fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdf_base64: pdfBase64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '送信失敗');
+    showStatus('✓ メールを送信しました！', 'ok');
+  } catch(e) {
+    console.error('sendPDF error:', e);
+    showStatus('送信失敗: ' + (e.message || '不明なエラー'), 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = '📧 送信';
+  }
+}
+</script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Shippori+Mincho:wght@400&display=swap');
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #fff; font-family: 'DM Mono', monospace; touch-action: none; }
+  #signCanvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cpolygon points='2,30 6,18 14,10 20,16 12,24' fill='%231a1410' stroke='%23555' stroke-width='1'/%3E%3Cpolygon points='2,30 6,18 4,28' fill='%23444'/%3E%3Crect x='13' y='4' width='6' height='8' rx='2' transform='rotate(45 16 16)' fill='%23aaa' stroke='%23888' stroke-width='1'/%3E%3Ccircle cx='2' cy='30' r='1.5' fill='%23c4541a'/%3E%3C/svg%3E") 2 30, crosshair; display: block; background: #fff; }
+  #signCanvas.erase { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Crect x='4' y='12' width='24' height='14' rx='3' fill='%23f4a0b0' stroke='%23c44' stroke-width='1.5'/%3E%3Crect x='14' y='12' width='14' height='14' rx='0' fill='%23f8c8d0' stroke='%23c44' stroke-width='1.5'/%3E%3Cline x1='4' y1='22' x2='28' y2='22' stroke='%23c44' stroke-width='1'/%3E%3C/svg%3E") 4 26, cell; }
+  .guideline { position: fixed; left: 5%; right: 5%; bottom: calc(90px + 20%); height: 1px; background: rgba(196,84,26,0.2); pointer-events: none; }
+  #hint { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; transition: opacity 0.4s; }
+  #hint p { font-size: 0.8rem; color: #ccc; letter-spacing: 0.2em; }
+  .bar { position: fixed; bottom: 0; left: 0; right: 0; min-height: 72px; background: rgba(26,20,16,0.94); backdrop-filter: blur(12px); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 14px; gap: 8px; z-index: 10; }
+  .bar-left { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; flex: 1; min-width: 0; }
+  .bar-right { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+  .size-wrap { display: flex; align-items: center; gap: 6px; }
+  .size-label { font-size: 0.6rem; color: #888; letter-spacing: 0.1em; text-transform: uppercase; }
+  input[type=range] { width: 60px; height: 3px; -webkit-appearance: none; background: #444; border-radius: 2px; outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; background: #fff; cursor: pointer; }
+  .btn { font-family: 'DM Mono', monospace; font-size: 0.6rem; letter-spacing: 0.08em; text-transform: uppercase; padding: 7px 11px; border-radius: 3px; border: none; cursor: pointer; transition: all 0.15s; white-space: nowrap; }
+  .btn-ghost { background: transparent; border: 1px solid #444; color: #aaa; }
+  .btn-ghost:hover { background: #333; color: #fff; }
+  .btn-ghost.active { background: #fff; color: #1a1410; border-color: #fff; }
+  .btn-primary { background: #c4541a; color: #fff; box-shadow: 0 2px 8px rgba(196,84,26,0.4); padding: 7px 16px; }
+  .btn-primary:hover { background: #a8471a; }
+  .btn-send { background: #2a6a8a; color: #fff; box-shadow: 0 2px 8px rgba(42,106,138,0.4); padding: 7px 16px; border: none; border-radius: 3px; }
+  .btn-send:hover { background: #1e5070; }
+  .btn-send:disabled { opacity: 0.5; cursor: not-allowed; }
+  #status { position: fixed; top: 56px; left: 50%; transform: translateX(-50%); font-size: 0.7rem; letter-spacing: 0.1em; padding: 8px 20px; border-radius: 20px; background: rgba(26,20,16,0.85); color: #fff; pointer-events: none; opacity: 0; transition: opacity 0.3s; white-space: nowrap; z-index: 20; }
+  #status.show { opacity: 1; }
+  #status.ok { background: rgba(42,106,42,0.9); }
+  #status.err { background: rgba(196,84,26,0.9); }
+  #agreement { position: fixed; top: 0; left: 0; right: 0; z-index: 10; background: rgba(255,255,255,0.92); backdrop-filter: blur(8px); text-align: center; padding: 12px 20px; font-size: 1.1rem; font-weight: bold; color: #222; letter-spacing: 0.05em; border-bottom: 1px solid #e0d8d0; pointer-events: none; font-family: "Shippori Mincho", serif; }
+</style>
+</head>
+<body>
+<canvas id="signCanvas"></canvas>
+<div id="agreement">説明した内容について同意致します。</div>
+<div class="guideline"></div>
+<div id="hint"><p>ここに署名してください</p></div>
+<div id="status"></div>
+<div class="bar">
+  <div class="bar-left">
+    <button class="btn btn-ghost active" id="penBtn" onclick="setMode('pen')">ペン</button>
+    <button class="btn btn-ghost" id="eraseBtn" onclick="setMode('erase')">消しゴム</button>
+    <button class="btn btn-ghost" onclick="clearCanvas()">クリア</button>
+    <div class="size-wrap">
+      <span class="size-label">太さ</span>
+      <input type="range" id="sizeSlider" min="1" max="16" value="8" oninput="setSize(this.value)">
+    </div>
+  </div>
+  <div class="bar-right">
+    <button class="btn btn-primary" onclick="sharePDF()">📤 共有</button>
+    <button class="btn btn-send" id="sendBtn" onclick="sendPDF()">📧 送信</button>
+  </div>
+</div>
+<script>
+const { jsPDF } = window.jspdf;
+const canvas = document.getElementById('signCanvas');
+const ctx = canvas.getContext('2d');
+const hint = document.getElementById('hint');
+let drawing = false, mode = 'pen', penSize = 8, hasMark = false;
+let lastX, lastY;
+
+function resizeCanvas() {
+  const w = window.innerWidth, h = window.innerHeight;
+  const dpr = window.devicePixelRatio || 1;
+
+  // 現在の内容を一時保存（サイズが存在する場合のみ）
+  let prevData = null;
+  if (canvas.width > 0 && canvas.height > 0) {
+    try { prevData = ctx.getImageData(0, 0, canvas.width, canvas.height); } catch(e) {}
+  }
+
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+
+  // スケールをリセットしてから設定
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.scale(dpr, dpr);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // 以前の内容を復元
+  if (prevData) {
+    try { ctx.putImageData(prevData, 0, 0); } catch(e) {}
+  }
+}
+resizeCanvas();
+
+// スマホのソフトキーボードによる誤リサイズを防ぐため遅延実行
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resizeCanvas, 150);
+});
+
+function getPos(e) {
+  const r = canvas.getBoundingClientRect();
+  const t = e.touches ? e.touches[0] : e;
+  return [t.clientX - r.left, t.clientY - r.top];
+}
+function startDraw(e) { e.preventDefault(); drawing = true; [lastX, lastY] = getPos(e); }
+function draw(e) {
+  if (!drawing) return; e.preventDefault();
+  const [x, y] = getPos(e);
+  ctx.globalCompositeOperation = mode === 'erase' ? 'destination-out' : 'source-over';
+  ctx.strokeStyle = '#1a1410';
+  ctx.lineWidth = mode === 'erase' ? penSize * 5 : penSize;
+  ctx.beginPath(); ctx.moveTo(lastX, lastY); ctx.lineTo(x, y); ctx.stroke();
+  [lastX, lastY] = [x, y];
+  if (!hasMark) { hasMark = true; hint.style.opacity = '0'; }
+}
+function endDraw(e) { e?.preventDefault(); drawing = false; }
+canvas.addEventListener('mousedown', startDraw);
+canvas.addEventListener('mousemove', draw);
+canvas.addEventListener('mouseup', endDraw);
+canvas.addEventListener('mouseleave', endDraw);
+canvas.addEventListener('touchstart', startDraw, { passive: false });
+canvas.addEventListener('touchmove', draw, { passive: false });
+canvas.addEventListener('touchend', endDraw, { passive: false });
+
+function setMode(m) {
+  mode = m;
+  document.getElementById('penBtn').classList.toggle('active', m === 'pen');
+  document.getElementById('eraseBtn').classList.toggle('active', m === 'erase');
+  canvas.classList.toggle('erase', m === 'erase');
+}
+function setSize(v) { penSize = parseInt(v); }
+function clearCanvas() { ctx.clearRect(0, 0, canvas.width, canvas.height); hasMark = false; hint.style.opacity = '1'; }
+
+function showStatus(msg, type) {
+  const s = document.getElementById('status');
+  s.textContent = msg; s.className = 'show ' + (type || '');
+  clearTimeout(s._t); s._t = setTimeout(() => s.className = '', 3000);
+}
+
+function buildPDF() {
+  // canvas.width/height はすでに dpr 倍されているのでそのまま使う
+  const cw = canvas.width, ch = canvas.height;
+  const barH = document.querySelector('.bar').offsetHeight;
+  const dpr = window.devicePixelRatio || 1;
+  const drawH = ch - barH * dpr; // ボトムバー分を除いた高さ
+
+  const off = document.createElement('canvas');
+  off.width = cw; off.height = drawH;
+  const oc = off.getContext('2d');
+  oc.fillStyle = '#ffffff';
+  oc.fillRect(0, 0, cw, drawH);
+  // canvas の実ピクセルをそのままコピー
+  oc.drawImage(canvas, 0, 0, cw, drawH, 0, 0, cw, drawH);
+
+  const imgData = off.toDataURL('image/png');
+  const pdfW = 210;
+  const pdfH = Math.round((drawH / cw) * pdfW);
+  const pdf = new jsPDF({ orientation: pdfW > pdfH ? 'landscape' : 'portrait', unit: 'mm', format: [pdfW, pdfH] });
+  pdf.addImage(imgData, 'PNG', 0, 0, pdfW, pdfH);
+  return pdf;
+}
+
+function downloadPDF() {
+  try {
+    const pdf = buildPDF();
+    const now = new Date();
+    const stamp = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`;
+    pdf.save(`signature_${stamp}.pdf`);
+    showStatus('✓ PDFを保存しました', 'ok');
+  } catch(e) { showStatus('PDF生成に失敗しました', 'err'); }
+}
+
+async function sharePDF() {
+  if (!hasMark) { showStatus('先に署名してください', 'err'); return; }
+  try {
+    const pdf = buildPDF();
+    const now = new Date();
+    const stamp = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`;
+    const filename = `signature_${stamp}.pdf`;
+    const blob = pdf.output('blob');
+    const file = new File([blob], filename, { type: 'application/pdf' });
+
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: '署名済みPDF' });
+      showStatus('✓ 共有しました', 'ok');
+    } else {
+      // フォールバック：ダウンロード
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename; a.click();
+      URL.revokeObjectURL(url);
+      showStatus('✓ PDFをダウンロードしました', 'ok');
+    }
+  } catch(e) {
+    if (e.name !== 'AbortError') showStatus('共有に失敗しました', 'err');
+  }
+}
+
+
+async function sendPDF() {
+  if (!hasMark) { showStatus('先に署名してください', 'err'); return; }
+  const btn = document.getElementById('sendBtn');
+  btn.disabled = true; btn.textContent = '⏳ 送信中...';
+  showStatus('送信しています...');
+  try {
+    const pdf = buildPDF();
+    const pdfBase64 = pdf.output('datauristring').split(',')[1];
+    const res = await fetch('/api/send-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdf_base64: pdfBase64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '送信失敗');
+    showStatus('✓ メールを送信しました！', 'ok');
+  } catch(e) {
+    console.error('sendPDF error:', e);
+    showStatus('送信失敗: ' + (e.message || '不明なエラー'), 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = '📧 送信';
+  }
+}
+</script>
+</body>
+</html>
